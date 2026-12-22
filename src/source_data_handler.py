@@ -1,6 +1,7 @@
 import pandas as pd
 import pathlib
 import functools
+import json
 from typing import Optional, Union, Literal
 import threading
 import logging
@@ -35,12 +36,18 @@ def df_filter_zero_chanceWeight(effects: pd.DataFrame) -> pd.DataFrame:
 
 
 @functools.cache
-def _get_name_wrapped(table_type: Literal["effect", "relic"], item_id: int):
+def _get_name_wrapped(table_type: Literal["effect", "relic", "vessel"], item_id: int):
+    source = SourceDataHandler()
+    mod_name = source.mod_names.get(table_type, {}).get(item_id)
+    if mod_name is not None:
+        return mod_name
     match table_type:
         case "effect":
-            name_df = SourceDataHandler().effect_name
+            name_df = source.effect_name
         case "relic":
-            name_df = SourceDataHandler().relic_name
+            name_df = source.relic_name
+        case "vessel":
+            name_df = source.vessel_names
         case _:
             raise ValueError(f"Unknown table type: {table_type}")
     if name_df is None:
@@ -52,7 +59,7 @@ def _get_name_wrapped(table_type: Literal["effect", "relic"], item_id: int):
     return str(val) if val is not None else "Unknown"
 
 
-def get_name(table_type: Literal["effect", "relic"], item_id: int):
+def get_name(table_type: Literal["effect", "relic", "vessel"], item_id: int):
     return _get_name_wrapped(table_type, item_id)
 
 
@@ -70,7 +77,12 @@ class AttachEffect:
             return "Empty"
         if self._is_unknown:
             return "Unknown"
-        return get_name("effect", self.text_id)
+        name = get_name("effect", self.text_id)
+        if name in ("Unknown", "%null%") and "Name" in self._data_frame:
+            row_name = self._data_frame["Name"].iloc[0]
+            if pd.notna(row_name):
+                return str(row_name)
+        return name
 
     @property
     def conflict_id(self):
@@ -121,7 +133,12 @@ class Relic:
             return "Empty"
         if self._is_unknown:
             return "Unknown"
-        return get_name("relic", self.id)
+        name = get_name("relic", self.id)
+        if name in ("Unknown", "%null%") and "Name" in self._relic_df:
+            row_name = self._relic_df["Name"].iloc[0]
+            if pd.notna(row_name):
+                return str(row_name)
+        return name
 
     @property
     def color(self):
@@ -192,15 +209,12 @@ class Vessel:
     def name(self):
         if self.is_unknown:
             return "Unknown"
-        else:
-            try:
-                goods_id = self._df["goodsId"].values[0]
-                row = self._name_df[self._name_df["id"] == goods_id]
-                if not row.empty:
-                    return row["text"].values[0]
-                return "Unknown"
-            except Exception:
-                return "Unknown"
+        name = get_name("vessel", self.goods_id)
+        if name not in ("Unknown", "%null%"):
+            return name
+        if "Name" in self._df and pd.notna(self._df["Name"].iloc[0]):
+            return str(self._df["Name"].iloc[0])
+        return "Unknown"
 
     @property
     def hero_type(self):
@@ -321,57 +335,111 @@ class SourceDataHandler:
             logger.info("Got lock! Checking is instance initialized again...")
             if not self._initialized:
                 logger.info("Initializing SourceDataHandler...")
-                self._initialized = True
-                logger.info("Loading Effects Parameter Files...")
-                self._effect_params = \
-                    pd.read_csv(self.PARAM_DIR / "AttachEffectParam.csv")
-                self._effect_params: pd.DataFrame = self._effect_params[
-                    ["ID", "compatibilityId", "attachTextId", "overrideEffectId"]
-                ]
-                self._effect_params.set_index("ID", inplace=True)
-
-                logger.info("Loading AttachEffectTable Parameter Files...")
-                self.effect_table = \
-                    pd.read_csv(self.PARAM_DIR / "AttachEffectTableParam.csv")
-                self.effect_table: pd.DataFrame = \
-                    self.effect_table[["ID", "attachEffectId", "chanceWeight", "chanceWeight_dlc"]]
-
-                logger.info("Loading Antique(Relic) Parameter Files...")
-                self._relic_table = \
-                    pd.read_csv(self.PARAM_DIR / "EquipParamAntique.csv")
-                self._relic_table: pd.DataFrame = self._relic_table[
-                    [
-                        "ID",
-                        "relicColor",
-                        "isDeepRelic",
-                        "isSalable",
-                        "attachEffectTableId_1",
-                        "attachEffectTableId_2",
-                        "attachEffectTableId_3",
-                        "attachEffectTableId_curse1",
-                        "attachEffectTableId_curse2",
-                        "attachEffectTableId_curse3",
-                    ]
-                ]
-                self._relic_table.set_index("ID", inplace=True)
-
-                logger.info("Loading AntiqueStand Parameter Files...")
-                self.antique_stand_param: pd.DataFrame = \
-                    pd.read_csv(self.PARAM_DIR / "AntiqueStandParam.csv")
-
                 self.relic_name: Optional[pd.DataFrame] = None
                 self.effect_name: Optional[pd.DataFrame] = None
                 self.npc_name: Optional[pd.DataFrame] = None
-                # Track which relic IDs are from 1.03 patch (Scene relics)
-                self._scene_relic_ids: set = set()
                 self.vessel_names: Optional[pd.DataFrame] = None
+                self._scene_relic_ids: set = set()
                 self._load_text(language)
-                self.effects: dict[int, AttachEffect] = {}
-                self._set_effects()
-                self.relics: dict[int, Relic] = {}
-                self._set_relics()
-                self.vessels: dict[int, Vessel] = {}
-                self._set_vessels()
+                self.mod_param_dir = None
+                self.mod_names = {}
+                self._load_params(self.PARAM_DIR)
+                self._base_relic_table = self._relic_table.drop(columns="Name", errors="ignore")
+                self._mod_relic_ids = set()
+                self._initialized = True
+
+    def _load_params(self, directory: pathlib.Path):
+        effect_params = pd.read_csv(directory / "AttachEffectParam.csv")
+        effect_table = pd.read_csv(directory / "AttachEffectTableParam.csv")
+        relic_table = pd.read_csv(directory / "EquipParamAntique.csv")
+        vessels = pd.read_csv(directory / "AntiqueStandParam.csv")
+
+        effect_params = effect_params.set_index("ID", verify_integrity=True)
+        relic_table = relic_table.set_index("ID", verify_integrity=True)
+        effect_params = effect_params[[
+            "compatibilityId", "attachTextId", "overrideEffectId",
+            *(["Name"] if "Name" in effect_params else []),
+        ]]
+        relic_table = relic_table[[
+            "relicColor", "isDeepRelic", "isSalable",
+            "attachEffectTableId_1", "attachEffectTableId_2", "attachEffectTableId_3",
+            "attachEffectTableId_curse1", "attachEffectTableId_curse2", "attachEffectTableId_curse3",
+            *(["Name"] if "Name" in relic_table else []),
+        ]]
+        effect_table = effect_table[["ID", "attachEffectId", "chanceWeight", "chanceWeight_dlc"]]
+        vessel_columns = [
+            "ID", "goodsId", "heroType", "unlockFlag", "relicSlot1", "relicSlot2",
+            "relicSlot3", "deepRelicSlot1", "deepRelicSlot2", "deepRelicSlot3",
+        ]
+        if "Name" in vessels:
+            vessel_columns.append("Name")
+        vessels = vessels[vessel_columns]
+
+        self._effect_params = effect_params
+        self.effect_table = effect_table
+        self._relic_table = relic_table
+        self.antique_stand_param = vessels
+        self.effects = {}
+        self.relics = {}
+        self.vessels = {}
+        self._set_effects()
+        self._set_relics()
+        self._set_vessels()
+        self._get_rollable_effects_wrapped.cache_clear()
+        self._get_pool_rollable_effects_wrapped.cache_clear()
+        self._get_pool_effects_strict_wrapped.cache_clear()
+        self._get_effect_rollable_pools_wrapped.cache_clear()
+
+    def set_mod_params(self, directory: Optional[pathlib.Path]):
+        if directory != self.mod_param_dir:
+            mod_names = self._read_mod_names(directory, self._text_language)
+            self._load_params(directory if directory is not None else self.PARAM_DIR)
+            self.mod_param_dir = directory
+            self.mod_names = mod_names
+            if directory is None:
+                self._mod_relic_ids = set()
+            else:
+                current = self._relic_table[self._base_relic_table.columns]
+                original = self._base_relic_table.reindex(current.index)
+                self._mod_relic_ids = set(current.index[current.ne(original).any(axis=1)])
+                logger.info("Loaded MOD parameters from %s", directory)
+            _get_name_wrapped.cache_clear()
+
+    def _read_mod_names(self, directory, language):
+        if directory is None:
+            return {}
+        effect_locales = tuple(dict.fromkeys(
+            (language, "zh_CN", "en_US") if language == "ja_JP" else (language, "en_US", "zh_CN")
+        ))
+        names = {}
+        for table_type, filenames in (
+            ("relic", self.RELIC_TEXT_FILE_NAME),
+            ("effect", self.EFFECT_NAME_FILE_NAMES),
+            ("vessel", self.GOODS_NAME_FILE_NAMES),
+        ):
+            entries = {}
+            locales = effect_locales if table_type == "effect" else tuple(dict.fromkeys((language, "en_US")))
+            for locale in reversed(locales):
+                for filename in filenames:
+                    path = directory / "Text" / locale / filename
+                    if not path.is_file():
+                        continue
+                    table = pd.read_xml(path, xpath="/fmg/entries/text")
+                    for item_id, text in table[["id", "text"]].itertuples(index=False, name=None):
+                        if isinstance(text, str) and text.strip() and text != "%null%":
+                            entries[item_id] = text
+            names[table_type] = entries
+        native_effects = {}
+        for locale in reversed(effect_locales):
+            path = directory / "Text" / locale / "RelicEffects.json"
+            if path.is_file():
+                with path.open(encoding="utf-8") as file:
+                    native_effects.update({
+                        key: name for key, name in json.load(file).items()
+                        if isinstance(name, str) and name.strip()
+                    })
+        names["native_effect"] = native_effects
+        return names
 
     def _load_text(self, language: str = "en_US"):
         logger.info(f"Loading text for language: {language}")
@@ -380,6 +448,7 @@ class SourceDataHandler:
         if language not in support_languages:
             logger.warning(f"{language} is not supported. Falling back to default 'en_US'.")
             _lng = "en_US"
+        self._text_language = _lng
         # Deal with Relic text
         # Read all Relic xml from language subfolder
         # Track which IDs come from _dlc01 file (1.03 patch / Scene relics)
@@ -488,6 +557,7 @@ class SourceDataHandler:
         logger.info(f"Reloading text for language: {language}")
         try:
             self._load_text(language=language)
+            self.mod_names = self._read_mod_names(self.mod_param_dir, self._text_language)
             logger.info("Clear Names Cache...")
             _get_name_wrapped.cache_clear()
             return True
@@ -813,8 +883,11 @@ class SourceDataHandler:
                 lambda x: self.get_relic_slot_count(x)[1] == curse_slot)]
         return result_df
 
-    @staticmethod
-    def get_safe_relic_ids():
+    def get_mod_relic_ids(self):
+        renamed_ids = self.relics.keys() & self.mod_names.get("relic", {}).keys()
+        return sorted(self._mod_relic_ids | renamed_ids)
+
+    def get_safe_relic_ids(self):
         """
         Get a list of safe relic IDs from predefined RELIC_GROUPS.
         """
@@ -826,6 +899,8 @@ class SourceDataHandler:
         for group_name, group_range in RELIC_GROUPS.items():
             if group_name in range_names:
                 safe_relic_ids.extend(range(group_range[0], group_range[1] + 1))
+        if self.mod_param_dir is not None:
+            safe_relic_ids = sorted(set(safe_relic_ids) | set(self.get_mod_relic_ids()))
         return safe_relic_ids
 
     @staticmethod
@@ -836,6 +911,9 @@ class SourceDataHandler:
         :param relic_id: Relic ID to check.
         :type relic_id: int
         """
+        data = SourceDataHandler()
+        if data.mod_param_dir is not None and relic_id in data.relics:
+            return data.relics[relic_id].is_deep()
         deep_range_1 = range(RELIC_GROUPS['deep_102'][0],
                              RELIC_GROUPS['deep_102'][1] + 1)
         deep_range_2 = range(RELIC_GROUPS['deep_103'][0],

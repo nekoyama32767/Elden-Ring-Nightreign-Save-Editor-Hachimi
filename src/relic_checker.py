@@ -190,8 +190,9 @@ class RelicChecker:
         """
 
         # Rule 1
-        if relic_id in range(RELIC_GROUPS['illegal'][0],
-                             RELIC_GROUPS['illegal'][1] + 1):
+        mod_params = self.data_source.mod_param_dir is not None
+        if not mod_params and relic_id in range(
+                RELIC_GROUPS['illegal'][0], RELIC_GROUPS['illegal'][1] + 1):
             if return_1st_invalid_idx:
                 return InvalidReason.IN_ILLEGAL_RANGE, -1
             else:
@@ -199,8 +200,9 @@ class RelicChecker:
 
         # Rule 2
 
-        if relic_id not in range(self.RELIC_RANGE[0],
-                                 self.RELIC_RANGE[1]+1):
+        valid_id = (relic_id in self.data_source.relics if mod_params
+                    else self.RELIC_RANGE[0] <= relic_id <= self.RELIC_RANGE[1])
+        if not valid_id:
             if return_1st_invalid_idx:
                 return InvalidReason.INVALID_ITEM, -1
             else:

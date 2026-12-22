@@ -66,8 +66,27 @@ To **avoid violation detection**, the system will not auto-generate **Unique Rel
    C:\Users\%YourUsername%\AppData\Roaming\Nightreign\<User-ID>\
    NR0000.sl2
     ```
-2.  If using Seamless Co-op, ensure the save file name is NR0000.sl2.
+2.  For Seamless Co-op, use the save extension configured by your mod, such as `.co2` or `.sixp218`.
 3.  Open the save file using the editor.
+
+#### MOD relic definitions
+
+To edit MOD-specific relics and effects, export the following parameter tables as CSV from the MOD's `regulation.bin` using Smithbox. Keep the field names in the header and use comma delimiters.
+
+- `EquipParamAntique.csv`
+- `AttachEffectParam.csv`
+- `AttachEffectTableParam.csv`
+- `AntiqueStandParam.csv`
+
+For `NR0000.sixp218`, put the four files in `src/mod_params/sixp218/` when running from source, or in `mod_params/sixp218/` next to the built editor. The editor selects the folder by save extension and uses the bundled tables when the folder is absent. Reopen the editor after replacing a profile with an updated export.
+
+For MOD names, unpack the MOD's item and menu message bundles and add the `AntiqueName`, `AttachEffectName`, and `GoodsName` FMG XML exports, including the corresponding `_dlc01` files, under `Text/<locale>/` inside the same profile folder. The editor uses these names for display and search. The relic replacement picker lists candidates from the profile. The inventory lists relics stored in the save.
+
+NRCombo stores its graded relics in a separate `EldenNR-Relics-sixp218.txt` file. Open `NR0000.sixp218` from the same folder, then select **Relics → MOD Relics**. For a copied save, use **Open MOD Inventory** to select the sidecar.
+
+Close the game before saving. Select a verified relic and click **Edit Relic** to change its grade (1–6) or any of its three effects. The picker includes NRCombo's native effects, registered external effects from the relic tables, and effects found in verified records. External effects such as Improved Bow Attack Power are flagged by NRCombo's combination check and appear in red. **Save Relic** backs up the original sidecar and updates the selected relic's record and seal.
+
+For the Japanese interface, MOD effect names fall back to Simplified Chinese when the profile has no Japanese entry. Numeric effect names come from the FMG exports. NRCombo's symbolic effect names can be supplied in `Text/ja_JP/RelicEffects.json` and `Text/zh_CN/RelicEffects.json` as JSON objects mapping effect keys to display names.
 4.  Edit the data as desired.
 5.  Save the changes and replace the original file.
 

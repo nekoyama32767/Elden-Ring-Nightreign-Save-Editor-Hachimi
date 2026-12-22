@@ -1,5 +1,4 @@
 import logging
-import re
 import struct
 from copy import deepcopy
 from typing import TypedDict
@@ -214,6 +213,11 @@ class HeroLoadout:
         game_data = SourceDataHandler()  # SourceDataHandler is a singleton Class
         result_msgs = []
         for idx, im_v in enumerate(im_vessels):
+            vessel_id = im_v["vessel_id"]
+            vessel_info = game_data.vessels.get(vessel_id)
+            if vessel_info is None:
+                result_msgs.append(f"Vessel {vessel_id} skipped. Vessel data is unavailable.")
+                continue
             if idx not in vessel_indices:
                 result_msgs.append(f"{game_data.vessels[im_v['vessel_id']].name} skipped.")
                 continue
@@ -245,6 +249,10 @@ class VesselParser:
     ITEM_TYPE_RELIC = 0xC0000000
 
     MAX_PRESET_SLOT = 100
+    LOADOUT_LAYOUTS = {
+        bytes.fromhex("C2000300002C000003000A000400460064000000"): 4,
+        bytes.fromhex("C20003000030000003000A000500460064000000"): 5,
+    }
 
     def __init__(self):
         self.game_data = SourceDataHandler()  # Singleton
@@ -252,23 +260,28 @@ class VesselParser:
         self.heroes: dict[int, HeroLoadout] = {}
         self.relic_ga_hero_map = {}
         self.base_offset = None
+        self.preset_base_offset = None
 
     def parse(self):
         heroes = {}
         self.relic_ga_hero_map = {}
         self.inventory.reset_equipped_records()
         self.base_offset = None
-        magic_pattern = re.escape(bytes.fromhex("C2000300002C000003000A0004004600"))
-        marker = re.escape(bytes.fromhex("64000000"))
+        self.preset_base_offset = None
+        candidates = []
+        for signature, vessel_count in self.LOADOUT_LAYOUTS.items():
+            offset = globals.data.find(signature)
+            while offset != -1:
+                start = offset + len(signature)
+                stride = 8 + vessel_count * 28
+                hero_ids = globals.data[start:start + 10 * stride:stride]
+                if set(hero_ids) == set(range(1, 11)):
+                    candidates.append((start, vessel_count))
+                offset = globals.data.find(signature, start)
+        if len(candidates) != 1:
+            raise ValueError("Could not locate a unique supported vessel loadout block.")
 
-        match = re.search(magic_pattern + marker, globals.data)
-        if not match:
-            raise ValueError("[Error] Magic pattern not found.")
-
-        cursor = match.start()
-
-        # Record the start of the entire block if needed
-        cursor = match.end()
+        cursor, shared_vessel_count = candidates[0]
         self.base_offset = cursor
 
         # 1. Hero ID Section (Fixed 10 heroes)
@@ -291,7 +304,7 @@ class VesselParser:
             cursor += 4
 
             universal_vessels = []
-            for _ in range(4):
+            for _ in range(shared_vessel_count):
                 v_start = cursor
                 v_id = struct.unpack_from("<I", globals.data, cursor)[0]
                 cursor += 4
@@ -352,6 +365,7 @@ class VesselParser:
             heroes[h_type].vessels.sort(key=lambda x: x["vessel_id"])
 
         # 3. Custom Presets Section
+        self.preset_base_offset = cursor
         preset_index = 0
         counter_0_found = False
         LoadoutHandler().unused_preset_slots.clear()
@@ -779,8 +793,7 @@ class LoadoutHandler:
 
         # Create a new preset
         if not self.all_presets:
-            # Heuristic: 10 heroes * 120 bytes + 60 vessels * 28 bytes + 4 bytes padding
-            base_offset = self.parser.base_offset + 120 * 10 + 28 * 70 + 4
+            base_offset = self.parser.preset_base_offset
             self.unused_preset_slots.clear()
         elif self.unused_preset_slots:
             base_offset = self.unused_preset_slots.pop(0)
@@ -913,7 +926,9 @@ class LoadoutHandler:
 
         # Set current vessel id
         im_cur_vessel_id = import_data["cur_vessel_id"]
-        if self.validator.check_vessel_assignment(self.heroes, hero_type, im_cur_vessel_id):
+        if im_cur_vessel_id not in self.game_data.vessels:
+            logger.warning("Vessel data is unavailable for vessel %s.", im_cur_vessel_id)
+        elif self.validator.check_vessel_assignment(self.heroes, hero_type, im_cur_vessel_id):
             if is_vessel_available(im_cur_vessel_id):
                 self.heroes[hero_type].cur_vessel_id = im_cur_vessel_id
             else:
@@ -994,6 +1009,9 @@ class LoadoutHandler:
         for idx, preset in enumerate(transfored_data["presets"]):
             if idx not in preset_indices:
                 result_msgs.append(f"Preset {preset['name']} import skipped.")
+                continue
+            if preset["vessel_id"] not in self.game_data.vessels:
+                result_msgs.append(f"Preset {preset['name']} skipped. Vessel data is unavailable.")
                 continue
             if not is_vessel_available(preset['vessel_id']):
                 result_msgs.append(f"Preset {preset['name']} import failed: {self.game_data.vessels[preset['vessel_id']].name} is not unlocked.")

@@ -26,6 +26,7 @@ import sys
 import threading
 import tkinter as tk
 import traceback
+from collections import Counter
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import TYPE_CHECKING, Dict, List, Optional, Union
@@ -43,6 +44,15 @@ from globals import (COLOR_MAP, ICONS_DIR, ITEM_TYPE_RELIC, UNIQUENESS_IDS,
 from inventory_handler import InventoryHandler
 from language_manager import N_, lang_mgr
 from log_config import setup_logging
+from mod_relic_inventory import (
+    CORE_RELIC_GRADES, CORE_RELIC_TYPES, MOD_RELIC_GRADES, ModRelicInventory,
+)
+from nrcombo_relic_rules import (
+    CORE_EFFECT_POOLS, core_effect_name, core_effect_values, core_relic_rule_issue,
+    regular_variant_name,
+    regular_relic_effect_keys, regular_relic_option_is_invalid,
+    regular_relic_rule_issue,
+)
 from relic_checker import InvalidReason, RelicChecker, is_curse_invalid
 from source_data_handler import SourceDataHandler
 from utils.backup import create_backup
@@ -143,17 +153,13 @@ def get_vessel_info(char_name, vessel_slot):
 
     Args:
         char_name: Character name (e.g., 'Wylder')
-        vessel_slot: Vessel slot number (0-10)
+        vessel_slot: Index in the character's parsed vessel list
 
     Returns:
         Dictionary with 'name' and optionally 'colors' (6 colors for normal/deep slots)
     """
     game_data = SourceDataHandler()
 
-    # Calculate vessel ID from character and slot
-    # Characters 0-9 have vessels at IDs 1000-1006, 2000-2006, etc.
-    # Shared vessels (slots 7-9) use IDs 19000-19002
-    # Shared vessel slot 10 uses ID 19010
     char_id = (
         game_data.character_names.index(char_name)
         if char_name in game_data.character_names
@@ -163,16 +169,10 @@ def get_vessel_info(char_name, vessel_slot):
     if char_id < 0 or char_id >= 10:
         return {"name": f"Vessel {vessel_slot}"}
 
-    # Determine vessel ID
-    if vessel_slot <= 6:
-        # Character-specific vessels: 1000-1006, 2000-2006, etc.
-        vessel_id = (char_id + 1) * 1000 + vessel_slot
-    elif vessel_slot <= 9:
-        # Shared vessels: 19000-19002 map to slots 7-9
-        vessel_id = 19000 + (vessel_slot - 7)
-    else:
-        # Shared vessel 10: 19010
-        vessel_id = 19010
+    hero = LoadoutHandler().heroes.get(char_id + 1)
+    if hero is None or not 0 <= vessel_slot < len(hero.vessels):
+        return {"name": f"Vessel {vessel_slot}", "unlockFlag": 0}
+    vessel_id = hero.vessels[vessel_slot]["vessel_id"]
 
     # Try to get vessel data from source_data_handler
     if game_data is not None:
@@ -188,7 +188,7 @@ def get_vessel_info(char_name, vessel_slot):
         except Exception as e:
             logger.error("Error retrieving vessel data for ID %d: %s", vessel_id, e)
 
-    return {"name": f"Vessel {vessel_slot}", "unlockFlag": 0}
+    return {"name": f"Vessel {vessel_id}", "unlockFlag": 0}
 
 
 def reload_language(language_code):
@@ -310,8 +310,9 @@ def save_file():
 
     match packer.detect_repacker(UNPACK_DIR).mode:
         case "PC":
-            default_ext = ".sl2"
-            filetypes = (("Save File", ("*.sl2", "*.co2")), ("All Files", "*"))
+            source_ext = Path(ConfigManager().last_file or "").suffix
+            default_ext = source_ext if source_ext.lower() == ".sixp218" else ".sl2"
+            filetypes = (("Save File", ("*.sl2", "*.co2", "*.sixp218")), ("All Files", "*"))
         case "PS":
             default_ext = ".dat"
             filetypes = (("Save File", "*.dat"), ("All Files", "*"))
@@ -1443,6 +1444,15 @@ class SaveEditorGUI:
         bg_thread = threading.Thread(target=thread_wrapper, daemon=True)
         bg_thread.start()
 
+    def load_save_params(self, file_path):
+        save = Path(file_path).resolve()
+        extension = save.suffix.lower().lstrip(".")
+        directory = get_base_dir() / "mod_params" / extension
+        self.game_data.set_mod_params(directory if extension and directory.is_dir() else None)
+        self.mod_inventory_path = (
+            save.with_name(f"EldenNR-Relics-{extension}.txt") if extension == "sixp218" else None
+        )
+
     def try_load_last_file(self):
         """Try to load the last opened save file and character"""
 
@@ -1454,6 +1464,7 @@ class SaveEditorGUI:
 
         try:
             # Unpack files
+            self.load_save_params(last_file)
             packer.unpack(last_file, UNPACK_DIR)
 
             self.update_inventory_comboboxes()
@@ -1752,7 +1763,7 @@ class SaveEditorGUI:
         # Configure inner frame to expand column 0
         self.vessels_inner_frame.columnconfigure(0, weight=1)
 
-        # Create 11 vessel slot displays (1 column layout)
+        # Allocate slots for both supported vessel layouts.
         # Vessel names will be updated dynamically based on selected character
 
         def on_add_to_preset(vessel_slot):
@@ -1779,7 +1790,7 @@ class SaveEditorGUI:
         # Store status labels for updating
         self.vessel_status_labels = []
 
-        for i in range(11):
+        for i in range(12):
             vessel_frame = ttk.LabelFrame(
                 self.vessels_inner_frame, text=f"Vessel Slot {i}"
             )
@@ -1896,9 +1907,15 @@ class SaveEditorGUI:
 
         char_name = self.vessel_char_var.get()
         loadout = get_character_loadout(char_name)
+        hero_type = self.vessel_char_combo.current() + 1
+        vessels = self.loadout_handler.heroes[hero_type].vessels
 
         # Clear and populate each vessel tree
         for vessel_slot, tree in enumerate(self.vessel_trees):
+            if vessel_slot >= len(vessels):
+                self.vessel_frames[vessel_slot].grid_remove()
+                continue
+            self.vessel_frames[vessel_slot].grid()
             # Clear existing items
             for item in tree.get_children():
                 tree.delete(item)
@@ -1906,10 +1923,7 @@ class SaveEditorGUI:
             # Get vessel info for this character
             vessel_data_info = get_vessel_info(char_name, vessel_slot)
             vessel_name = vessel_data_info["name"]
-            hero_type = self.vessel_char_combo.current() + 1
-            vessel_id = self.loadout_handler.heroes[hero_type].vessels[vessel_slot][
-                "vessel_id"
-            ]
+            vessel_id = vessels[vessel_slot]["vessel_id"]
 
             # Update vessel frame title with actual vessel name
             if vessel_slot < len(self.vessel_frames):
@@ -2080,7 +2094,7 @@ class SaveEditorGUI:
             relic = self.inventory_handler.relics[ga]
             real_id = relic.state.real_item_id
             item_info = self.game_data.relics.get(real_id)
-            is_deep = 2000000 <= real_id <= 2019999
+            is_deep = SourceDataHandler.is_deep_relic(real_id)
             effects = relic.state.effects_and_curses[:3]
             curses = relic.state.effects_and_curses[3:]
             ga_to_relic_info[ga] = {
@@ -2859,7 +2873,7 @@ class SaveEditorGUI:
             real_id = relic.state.real_item_id
             item_info = self.game_data.relics.get(real_id)
             # Deep relic check: ID range 2000000-2019999
-            is_deep_relic = 2000000 <= real_id <= 2019999
+            is_deep_relic = SourceDataHandler.is_deep_relic(real_id)
             # Get effects/curses if available
             effects = relic.state.effects_and_curses
             all_relics.append(
@@ -3666,7 +3680,7 @@ class SaveEditorGUI:
                 continue
 
             # Filter by deep relic status if this is a deep slot
-            relic_is_deep = 2000000 <= real_id <= 2019999
+            relic_is_deep = SourceDataHandler.is_deep_relic(real_id)
             if is_deep_slot and not relic_is_deep:
                 continue  # Deep slots need deep relics
             if not is_deep_slot and relic_is_deep:
@@ -3936,10 +3950,471 @@ class SaveEditorGUI:
         except Exception as e:
             messagebox.showerror("Error", f"Failed to load loadout: {e}")
 
+    def setup_mod_relic_catalog(self):
+        self.relic_views = ttk.Notebook(self.inventory_tab)
+        self.relic_views.pack(fill="both", expand=True)
+        self.inventory_contents = ttk.Frame(self.relic_views)
+        self.relic_views.add(self.inventory_contents, text="Inventory")
+
+        self.mod_relic_catalog = ttk.Frame(self.relic_views, padding=8)
+        self.relic_views.add(self.mod_relic_catalog, text="MOD Relics")
+        self.relic_views.hide(self.mod_relic_catalog)
+
+        search = ttk.Frame(self.mod_relic_catalog)
+        search.pack(fill="x", pady=(0, 8))
+        ttk.Label(search, text="Search name or ID").pack(side="left", padx=(0, 8))
+        self.mod_relic_search = tk.StringVar()
+        ttk.Entry(search, textvariable=self.mod_relic_search).pack(side="left", fill="x", expand=True)
+        ttk.Button(search, text="Open MOD Inventory", command=self.open_mod_relic_inventory).pack(
+            side="left", padx=(8, 0)
+        )
+        self.mod_relic_reload = ttk.Button(
+            search, text="Reload MOD Inventory", command=self.reload_mod_relic_inventory,
+            state="disabled",
+        )
+        self.mod_relic_reload.pack(side="left", padx=(8, 0))
+        self.mod_relic_search.trace_add("write", lambda *_: self.filter_mod_relic_catalog())
+
+        self.mod_relic_status = ttk.Label(self.mod_relic_catalog)
+        self.mod_relic_status.pack(anchor="w", pady=(0, 8))
+        self.mod_relic_issues_only = tk.BooleanVar(value=False)
+        self.mod_relic_issue_filter = ttk.Checkbutton(
+            self.mod_relic_catalog, text="Rule issues only",
+            variable=self.mod_relic_issues_only, command=self.filter_mod_relic_catalog,
+        )
+
+        self.mod_relic_edit = ttk.Button(
+            search, text="Edit Relic", command=self.edit_mod_relic, state="disabled"
+        )
+        self.mod_relic_edit.pack(side="left", padx=(8, 0))
+        self.mod_core_add = ttk.Button(
+            search, text="Add Core Relic", command=self.add_mod_core_relic, state="disabled"
+        )
+        self.mod_core_add.pack(side="left", padx=(8, 0))
+        self.mod_relic_tree = ttk.Treeview(
+            self.mod_relic_catalog, show="headings", selectmode="browse"
+        )
+        self.mod_relic_tree.bind("<<TreeviewSelect>>", self.update_mod_relic_edit_button)
+        self.mod_relic_tree.bind("<Double-Button-1>", self.edit_mod_relic_at_pointer)
+        scrollbar = ttk.Scrollbar(self.mod_relic_catalog, command=self.mod_relic_tree.yview)
+        scrollbar.pack(side="right", fill="y")
+        self.mod_relic_tree.configure(yscrollcommand=scrollbar.set)
+        self.mod_relic_tree.pack(fill="both", expand=True)
+        self.mod_relic_rows = []
+        self.mod_relic_rule_issues = []
+        self.mod_inventory_path = None
+        self.mod_inventory = None
+
+    def open_mod_relic_inventory(self):
+        path = filedialog.askopenfilename(
+            title="Open NRCombo relic inventory",
+            filetypes=(("NRCombo relic inventory", "EldenNR-Relics-*.txt"), ("Text files", "*.txt")),
+        )
+        if path:
+            self.mod_inventory_path = Path(path)
+            self.refresh_mod_relic_catalog()
+
+    def reload_mod_relic_inventory(self):
+        selection = self.mod_relic_tree.selection()
+        previous_id = None
+        if self.mod_inventory is not None and selection:
+            previous_id = self.mod_relic_rows[int(selection[0])][0]
+
+        self.refresh_mod_relic_catalog()
+        if self.mod_inventory is not None and previous_id is not None:
+            for index, row in enumerate(self.mod_relic_rows):
+                if row[0] == previous_id and self.mod_relic_tree.exists(str(index)):
+                    self.mod_relic_tree.selection_set(str(index))
+                    self.mod_relic_tree.see(str(index))
+                    self.update_mod_relic_edit_button()
+                    break
+
+    def refresh_mod_relic_catalog(self):
+        self.mod_inventory = None
+        self.mod_core_add.config(state="disabled")
+        self.mod_relic_issue_filter.pack_forget()
+        self.mod_relic_rule_issues = []
+        path = self.mod_inventory_path
+        self.mod_relic_reload.config(state="normal" if path is not None else "disabled")
+        if path is None and self.game_data.mod_param_dir is None:
+            self.relic_views.hide(self.mod_relic_catalog)
+            self.mod_relic_rows = []
+            self.filter_mod_relic_catalog()
+            return
+
+        self.mod_relic_rows = []
+        if path is not None and path.is_file():
+            columns = ("Relic ID", "Grade", "Combination Check", "Color / Core Type", "Effect 1", "Effect 2", "Effect 3")
+            widths = (80, 55, 305, 120, 170, 170, 170)
+            try:
+                self.mod_inventory = ModRelicInventory(path)
+            except (OSError, ValueError) as exc:
+                self.mod_relic_status.config(text=str(exc))
+            else:
+                relics = self.mod_inventory.relics
+                for relic in relics:
+                    color = COLOR_MAP[relic.color] if 0 <= relic.color < len(COLOR_MAP) else str(relic.color)
+                    effects = [self.mod_relic_effect_name(effect) for effect in relic.effects]
+                    issue = regular_relic_rule_issue(relic.color, relic.grade, relic.effects)
+                    self.mod_relic_rule_issues.append(issue)
+                    self.mod_relic_rows.append((relic.id, relic.grade, issue or "Pass", color, *effects))
+                for relic in self.mod_inventory.core_relics:
+                    core_name = (
+                        CORE_RELIC_TYPES[relic.color]
+                        if 0 <= relic.color < len(CORE_RELIC_TYPES) else f"Core type {relic.color}"
+                    )
+                    issue = core_relic_rule_issue(relic.color, relic.grade, relic.effects)
+                    self.mod_relic_rule_issues.append(issue)
+                    effects = [
+                        self.format_mod_core_effect(relic.color, effect) for effect in relic.effects
+                    ]
+                    self.mod_relic_rows.append((relic.id, relic.grade, issue or "Pass", core_name, *effects))
+                all_relics = relics + self.mod_inventory.core_relics
+                verified = sum(relic.verified for relic in all_relics)
+                issues = sum(issue is not None for issue in self.mod_relic_rule_issues)
+                self.mod_relic_status.config(
+                    text=f"{verified:,}/{len(all_relics):,} seals verified, "
+                         f"{issues:,} combination issues (NRCombo 2.8.1)"
+                )
+                self.mod_relic_issue_filter.pack(
+                    anchor="w", pady=(0, 8), after=self.mod_relic_status
+                )
+                self.mod_core_add.config(state="normal")
+        else:
+            columns = ("Item Name", "Item ID", "Relic Type", "Color", "Owned")
+            widths = (340, 100, 100, 100, 70)
+            owned = Counter(entry.state.real_item_id for entry in self.inventory_handler.relics.values())
+            for relic_id in self.game_data.get_mod_relic_ids():
+                relic = self.game_data.relics[relic_id]
+                relic_type = "Deep" if relic.is_deep() else "Normal"
+                self.mod_relic_rows.append((relic.name, relic_id, relic_type, relic.color, owned[relic_id]))
+            self.mod_relic_status.config(
+                text="MOD definitions. Use Open MOD Inventory to view owned NRCombo relics."
+            )
+
+        column_ids = tuple(str(index) for index in range(len(columns)))
+        self.mod_relic_tree.configure(columns=column_ids)
+        for column, label, width in zip(column_ids, columns, widths):
+            self.mod_relic_tree.heading(column, text=label)
+            self.mod_relic_tree.column(column, width=width, stretch=width >= 250)
+        self.relic_views.add(self.mod_relic_catalog, text=f"MOD Relics ({len(self.mod_relic_rows):,})")
+        self.filter_mod_relic_catalog()
+
+    def mod_relic_effect_name(self, key):
+        code, _, _ = key.partition(":")
+        names = self.game_data.mod_names.get("native_effect", {})
+        name = names.get(key) or regular_variant_name(key, self.config.language) or names.get(code)
+        if name:
+            return f"{name} [{key}]"
+        number = code.removeprefix("NF-").removeprefix("ae")
+        if number.isdecimal():
+            effect = self.game_data.effects.get(int(number))
+            if effect and effect.name not in ("Unknown", "%null%"):
+                return f"{effect.name} [{key}]"
+        return key
+
+    def format_mod_core_effect(self, core_type, effect):
+        key, _, variant = effect.partition(":")
+        if key == "-1":
+            return ""
+        if 0 <= core_type < len(CORE_EFFECT_POOLS) and key.isdecimal() and variant.isdecimal():
+            effect_id = int(key)
+            if effect_id in CORE_EFFECT_POOLS[core_type]:
+                values = core_effect_values(effect_id)
+                if int(variant) < len(values):
+                    name = core_effect_name(effect_id, self.config.language)
+                    return f"{name} {values[int(variant)]} [{effect}]"
+        return effect
+
+    def filter_mod_relic_catalog(self):
+        term = self.mod_relic_search.get().strip().casefold()
+        self.mod_relic_tree.delete(*self.mod_relic_tree.get_children())
+        issues_only = self.mod_inventory is not None and self.mod_relic_issues_only.get()
+        for index, row in enumerate(self.mod_relic_rows):
+            if issues_only and self.mod_relic_rule_issues[index] is None:
+                continue
+            if any(term in str(value).casefold() for value in row):
+                self.mod_relic_tree.insert("", "end", iid=str(index), values=row)
+        self.update_mod_relic_edit_button()
+
+    def selected_mod_relic(self):
+        selected = self.mod_relic_tree.selection()
+        inventory = self.mod_inventory
+        if inventory is None or not selected:
+            return None
+        row = int(selected[0])
+        if row < len(inventory.relics):
+            return inventory.relics[row], False, selected[0]
+        return inventory.core_relics[row - len(inventory.relics)], True, selected[0]
+
+    def update_mod_relic_edit_button(self, event=None):
+        selected = self.selected_mod_relic()
+        editable = selected is not None and selected[0].verified
+        if editable and selected[1]:
+            editable = 0 <= selected[0].color < len(CORE_EFFECT_POOLS)
+        self.mod_relic_edit.config(state="normal" if editable else "disabled")
+
+    def add_mod_core_relic(self):
+        inventory = self.mod_inventory
+        if inventory is None:
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Add NRCombo Core Relic")
+        dialog.transient(self.root)
+        content = ttk.Frame(dialog, padding=12)
+        content.pack(fill="both", expand=True)
+
+        ttk.Label(content, text="Core Type").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=4)
+        core_type = ttk.Combobox(content, values=CORE_RELIC_TYPES, state="readonly")
+        core_type.current(0)
+        core_type.grid(row=0, column=1, sticky="ew", pady=4)
+        ttk.Label(content, text="Grade").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=4)
+        grade = ttk.Combobox(content, values=tuple(CORE_RELIC_GRADES), state="readonly", width=6)
+        grade.current(0)
+        grade.grid(row=1, column=1, sticky="w", pady=4)
+        ttk.Label(content, text="Close the game before saving.").grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+
+        def save_core():
+            try:
+                relic_id, backup = inventory.add_core_relic(core_type.current(), grade.current())
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("Unable to add core relic", str(exc), parent=dialog)
+                return
+            dialog.destroy()
+            self.mod_relic_search.set(str(relic_id))
+            self.refresh_mod_relic_catalog()
+            msg_info("Core relic added", f"Relic {relic_id} added. Backup saved to {backup}")
+
+        ttk.Button(content, text="Add Core Relic", command=save_core).grid(
+            row=3, column=1, sticky="e", pady=(8, 0)
+        )
+        dialog.grab_set()
+
+    def edit_mod_relic_at_pointer(self, event):
+        if self.mod_relic_tree.identify_region(event.x, event.y) != "cell":
+            return
+        row = self.mod_relic_tree.identify_row(event.y)
+        if row:
+            self.mod_relic_tree.selection_set(row)
+            self.edit_mod_relic()
+            return "break"
+
+    def edit_mod_relic(self):
+        selection = self.selected_mod_relic()
+        if selection is None:
+            return
+        relic, is_core, row = selection
+        if not relic.verified:
+            return
+        inventory = self.mod_inventory
+        if is_core:
+            if 0 <= relic.color < len(CORE_EFFECT_POOLS):
+                self.edit_mod_core_relic(inventory, relic, row)
+            return
+
+        effect_keys = regular_relic_effect_keys(self.game_data.effect_table["attachEffectId"])
+        effect_keys.update(effect for item in inventory.relics if item.verified for effect in item.effects)
+        choices = {self.mod_relic_effect_name(effect): effect for effect in effect_keys}
+        options = sorted(choices, key=str.casefold)
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Edit NRCombo Relic {relic.id}")
+        dialog.transient(self.root)
+        content = ttk.Frame(dialog, padding=12)
+        content.pack(fill="both", expand=True)
+        content.columnconfigure(1, weight=1)
+        ttk.Label(content, text="Grade").grid(row=0, column=0, padx=(0, 8), pady=4)
+        grade_entry = ttk.Combobox(
+            content, values=tuple(MOD_RELIC_GRADES), state="readonly", width=8
+        )
+        grade_entry.set(str(relic.grade))
+        grade_entry.grid(row=0, column=1, sticky="w", pady=4)
+        ttk.Label(content, text="Search Effects").grid(row=1, column=0, padx=(0, 8), pady=4)
+        effect_search = tk.StringVar()
+        search_entry = ttk.Entry(content, textvariable=effect_search)
+        search_entry.grid(row=1, column=1, sticky="ew", pady=4)
+
+        entries = []
+        for row, effect in enumerate(relic.effects, start=2):
+            ttk.Label(content, text=f"Effect {row - 1}").grid(row=row, column=0, padx=(0, 8), pady=4)
+            entry = ttk.Combobox(content, values=options, state="readonly", width=52)
+            entry.set(self.mod_relic_effect_name(effect))
+            entry.grid(row=row, column=1, sticky="ew", pady=4)
+            entries.append(entry)
+
+        def color_effect_options(entry, slot):
+            if not entry.winfo_exists():
+                return
+            effects = tuple(choices[field.get()] for field in entries)
+            grade = int(grade_entry.get())
+            red = self.color_theme.status["illegal"]
+            # Tk creates and populates the popup listbox after the postcommand.
+            popdown = entry.tk.call("ttk::combobox::PopdownWindow", str(entry))
+            listbox = f"{popdown}.f.l"
+            for index in range(int(entry.tk.call(listbox, "size"))):
+                option = entry.tk.call(listbox, "get", index)
+                invalid = regular_relic_option_is_invalid(
+                    relic.color, grade, effects, slot, choices[option]
+                )
+                foreground = red if invalid else ""
+                entry.tk.call(
+                    listbox, "itemconfigure", index,
+                    "-foreground", foreground, "-selectforeground", foreground,
+                )
+
+        for slot, entry in enumerate(entries):
+            entry.configure(postcommand=lambda entry=entry, slot=slot:
+                            entry.after_idle(color_effect_options, entry, slot))
+
+        search_status = ttk.Label(content)
+        search_status.grid(row=5, column=1, sticky="w")
+
+        def filter_effects(*_):
+            terms = effect_search.get().casefold().split()
+            matching = [option for option in options if all(term in option.casefold() for term in terms)]
+            for entry in entries:
+                entry.configure(values=matching)
+            search_status.configure(text=(
+                f"{len(matching):,} matching effects" if matching else "No matching effects"
+            ) if terms else "")
+
+        effect_search.trace_add("write", filter_effects)
+        rule_status = ttk.Label(content, wraplength=430)
+        rule_status.grid(row=6, column=1, sticky="w", pady=(4, 0))
+
+        def update_rule_status(event=None):
+            effects = tuple(choices[entry.get()] for entry in entries)
+            issue = regular_relic_rule_issue(relic.color, int(grade_entry.get()), effects)
+            rule_status.configure(text=f"Combination check: {issue or 'Pass'}")
+
+        for entry in (grade_entry, *entries):
+            entry.bind("<<ComboboxSelected>>", update_rule_status)
+        update_rule_status()
+        ttk.Label(content, text="Close the game before saving.").grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(8, 0)
+        )
+
+        def save_relic():
+            effects = tuple(choices[entry.get()] for entry in entries)
+            self.save_mod_relic_edit(dialog, inventory, relic, row, int(grade_entry.get()), effects)
+
+        ttk.Button(content, text="Save Relic", command=save_relic).grid(
+            row=8, column=1, sticky="e", pady=(8, 0)
+        )
+        dialog.grab_set()
+        search_entry.focus_set()
+
+    def edit_mod_core_relic(self, inventory, relic, selected_row):
+        dialog = tk.Toplevel(self.root)
+        dialog.title(f"Edit NRCombo Core Relic {relic.id}")
+        dialog.transient(self.root)
+        content = ttk.Frame(dialog, padding=12)
+        content.pack(fill="both", expand=True)
+        content.columnconfigure(1, weight=1)
+
+        ttk.Label(content, text=CORE_RELIC_TYPES[relic.color]).grid(
+            row=0, column=0, columnspan=3, sticky="w"
+        )
+        ttk.Label(content, text="Grade").grid(row=1, column=0, sticky="w", pady=4)
+        grade = ttk.Combobox(content, values=tuple(CORE_RELIC_GRADES), state="readonly", width=6)
+        grade.current(relic.grade if relic.grade in CORE_RELIC_GRADES else 0)
+        grade.grid(row=1, column=1, sticky="w", pady=4)
+
+        pool = CORE_EFFECT_POOLS[relic.color]
+        effects_by_name = {
+            f"{core_effect_name(effect_id, self.config.language)} [{effect_id}]": effect_id
+            for effect_id in pool
+        }
+        names_by_id = {effect_id: label for label, effect_id in effects_by_name.items()}
+        effect_boxes = []
+        value_boxes = []
+        for index, effect in enumerate(relic.effects):
+            row = index + 2
+            ttk.Label(content, text=f"Effect {index + 1}").grid(row=row, column=0, sticky="w", padx=(0, 8))
+            effect_box = ttk.Combobox(content, state="readonly", width=52)
+            effect_box.grid(row=row, column=1, sticky="ew", pady=4)
+            value_box = ttk.Combobox(content, state="readonly", width=10)
+            value_box.grid(row=row, column=2, padx=(8, 0), pady=4)
+            key, _, variant = effect.partition(":")
+            if key.isdecimal() and int(key) in names_by_id:
+                effect_id = int(key)
+                effect_box.set(names_by_id[effect_id])
+                values = core_effect_values(effect_id)
+                if variant.isdecimal() and int(variant) < len(values):
+                    value_box.set(values[int(variant)])
+            effect_boxes.append(effect_box)
+            value_boxes.append(value_box)
+
+        def update_slots(changed_slot=None):
+            active_count = grade.current()
+            used = set()
+            for index, (effect_box, value_box) in enumerate(zip(effect_boxes, value_boxes)):
+                if index >= active_count:
+                    effect_box.configure(state="disabled")
+                    value_box.configure(state="disabled")
+                    continue
+                effect_box.configure(state="readonly")
+                value_box.configure(state="readonly")
+                label = effect_box.get()
+                if label not in effects_by_name or label in used:
+                    reserved = {field.get() for field in effect_boxes[index + 1:active_count]}
+                    label = next(name for name in effects_by_name if name not in used | reserved)
+                    effect_box.set(label)
+                    value_box.set("")
+                used.add(label)
+                values = core_effect_values(effects_by_name[label])
+                value_box.configure(values=values)
+                if changed_slot == index or value_box.get() not in values:
+                    value_box.current(0)
+
+            for effect_box in effect_boxes[:active_count]:
+                label = effect_box.get()
+                effect_box.configure(values=[name for name in effects_by_name if name == label or name not in used])
+
+        grade.bind("<<ComboboxSelected>>", lambda _event: update_slots())
+        for index, effect_box in enumerate(effect_boxes):
+            effect_box.bind("<<ComboboxSelected>>", lambda _event, index=index: update_slots(index))
+        update_slots()
+
+        def save_core_edit():
+            active_count = grade.current()
+            effects = tuple(
+                f"{effects_by_name[effect_boxes[index].get()]}:{value_boxes[index].current()}"
+                if index < active_count else "-1:0"
+                for index in range(3)
+            )
+            self.save_mod_relic_edit(dialog, inventory, relic, selected_row, active_count, effects)
+
+        ttk.Label(content, text="Close the game before saving.").grid(
+            row=5, column=0, columnspan=3, sticky="w", pady=(8, 0)
+        )
+        ttk.Button(content, text="Save Relic", command=save_core_edit).grid(
+            row=6, column=2, sticky="e", pady=(8, 0)
+        )
+        dialog.grab_set()
+
+    def save_mod_relic_edit(self, dialog, inventory, relic, selected_row, grade, effects):
+        try:
+            backup = inventory.save_relic(relic, grade, effects)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("Unable to save NRCombo relic", str(exc), parent=dialog)
+            return
+        dialog.destroy()
+        if backup is not None:
+            self.refresh_mod_relic_catalog()
+            if self.mod_relic_tree.exists(selected_row):
+                self.mod_relic_tree.selection_set(selected_row)
+                self.mod_relic_tree.see(selected_row)
+            msg_info("NRCombo relic saved", f"Backup saved to {backup}")
+
     def setup_inventory_tab(self):
+        self.setup_mod_relic_catalog()
+
 
         # Controls frame
-        controls_frame = ttk.Frame(self.inventory_tab)
+        controls_frame = ttk.Frame(self.inventory_contents)
         controls_frame.pack(fill="x", padx=10, pady=5)
 
         btn_add_relic = ttk.Button(
@@ -3982,7 +4457,7 @@ class SaveEditorGUI:
 
         # ====================================================
 
-        legend_frame = ttk.Frame(self.inventory_tab)
+        legend_frame = ttk.Frame(self.inventory_contents)
         legend_frame.pack(padx=10, fill="x")
 
         # Info label
@@ -4032,7 +4507,7 @@ class SaveEditorGUI:
         lb_blue.bind("<Button-1>", lambda e: self.set_status_filter("Illegal"))
 
         # Search frame - Row 1: Basic search and filters
-        search_frame = ttk.Frame(self.inventory_tab)
+        search_frame = ttk.Frame(self.inventory_contents)
         search_frame.pack(fill="x", padx=10, pady=5)
 
         lb_search = ttk.Label(search_frame, text="🔍 Search:")
@@ -4145,7 +4620,7 @@ class SaveEditorGUI:
         self.search_info_label.pack(side="left", padx=10)
 
         # Inventory display
-        inv_frame = ttk.Frame(self.inventory_tab)
+        inv_frame = ttk.Frame(self.inventory_contents)
         inv_frame.pack(fill="both", expand=True, padx=10, pady=5)
 
         # Treeview for relics (with Equipped By and Deep columns)
@@ -4236,7 +4711,7 @@ class SaveEditorGUI:
         self.tree.bind(ui.RIGHT_COMMAND, self.show_context_menu)
 
         # Action buttons
-        action_frame = ttk.Frame(self.inventory_tab)
+        action_frame = ttk.Frame(self.inventory_contents)
         action_frame.pack(fill="x", padx=10, pady=5)
 
         btn_modify =ttk.Button(
@@ -4335,11 +4810,16 @@ class SaveEditorGUI:
         global userdata_path
 
         file_path = filedialog.askopenfilename(
-            filetypes=(("Save File", ("*.sl2", "*.co2", "*.dat")), ("All Files", "*"))
+            filetypes=(("Save File", ("*.sl2", "*.co2", "*.sixp218", "*.dat")), ("All Files", "*"))
         )
         if not file_path:
             return
 
+        try:
+            self.load_save_params(file_path)
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Error", f"Failed to load MOD parameter files.\n{exc}")
+            return
         packer.unpack(file_path, UNPACK_DIR)
 
         self.update_inventory_comboboxes()
@@ -4533,6 +5013,8 @@ class SaveEditorGUI:
         # Check for forbidden relics (unique relics that are technically invalid but allowed) - ignore
         # Unique Relics have own special roll pool so they are NOT technically invalid
 
+        self.refresh_mod_relic_catalog()
+
         forbidden_relics = UNIQUENESS_IDS
 
         # Count truly illegal relics (exclude forbidden/unique relics from count) - ignore
@@ -4562,7 +5044,7 @@ class SaveEditorGUI:
             real_id = self.inventory_handler.relics[ga].state.real_item_id
 
             # Get item name and color
-            _item = self.game_data.relics[real_id]
+            _item = self.game_data.relics.get(real_id)
             item_name = _item.name if _item else "Unknown"
             item_color = _item.color if _item else "Unknown"
 
@@ -4602,7 +5084,7 @@ class SaveEditorGUI:
             equipped_by_str = ", ".join(equipped_by) if equipped_by else "-"
 
             # Check if this is a deep relic (ID range 2000000-2019999)
-            is_deep = 2000000 <= real_id <= 2019999
+            is_deep = SourceDataHandler.is_deep_relic(real_id)
 
             # Check if this is marked as favorite
             is_favorite = self.inventory_handler.relics[ga].is_favorite
@@ -6173,7 +6655,7 @@ class ModifyRelicDialog:
         # Determine relic type for clearer messaging
         effect_pools = [p for p in pools[:3] if p != -1]
         curse_slot_count = sum(1 for p in pools[3:] if p != -1)
-        is_deep_relic = any(p >= 2000000 for p in effect_pools)
+        is_deep_relic = SourceDataHandler.is_deep_relic(relic_id)
         relic_type_desc = "Deep Relic" if is_deep_relic else "Normal Relic"
 
         # Check if fixable by reordering
@@ -7575,11 +8057,11 @@ class ModifyRelicDialog:
             if entered_id != self.item_id:
                 new_item_id = entered_id
         except ValueError:
-            pass  # Keep original ID if invalid entry
+            entered_id = self.item_id
 
         # Block deep/normal type mismatch - never allow changing between types
-        original_is_deep = 2000000 <= self.item_id <= 2019999
-        entered_is_deep = 2000000 <= entered_id <= 2019999
+        original_is_deep = SourceDataHandler.is_deep_relic(self.item_id)
+        entered_is_deep = SourceDataHandler.is_deep_relic(entered_id)
         if original_is_deep != entered_is_deep:
             messagebox.showerror(
                 "Invalid Operation",
@@ -7745,7 +8227,7 @@ class SearchDialog:
             filter_frame.pack(fill="both", expand=True)
             color_row = ttk.Frame(filter_frame)
             color_row.pack(fill="x")
-            self.lock_color_var = tk.BooleanVar(value=True)
+            self.lock_color_var = tk.BooleanVar(value=self.game_data.mod_param_dir is None)
             checkbox_lock_color = ttk.Checkbutton(
                 color_row,
                 variable=self.lock_color_var,
@@ -7798,7 +8280,9 @@ class SearchDialog:
             ttk.Label(filter_frame, text="Effect Slots:").pack(
                 anchor="w", pady=(10, 0), padx=5
             )
-            self.effect_slots_var = tk.StringVar(value="3")
+            self.effect_slots_var = tk.StringVar(
+                value="3" if self.game_data.mod_param_dir is None else "Any"
+            )
             ttk.Radiobutton(
                 filter_frame,
                 text="Any",
@@ -8073,10 +8557,10 @@ class LoadoutSelector(tk.Toplevel):
             var = tk.BooleanVar(value=True)
             item["_check_var"] = var
 
-            name = (
-                item.get("name")
-                if is_preset
-                else self.game_data.vessels[item.get("vessel_id")].name
+            vessel_id = item.get("vessel_id")
+            vessel_info = self.game_data.vessels.get(vessel_id)
+            name = item.get("name") if is_preset else (
+                vessel_info.name if vessel_info else f"Vessel {vessel_id}"
             )
             chk = tk.Checkbutton(
                 frame,

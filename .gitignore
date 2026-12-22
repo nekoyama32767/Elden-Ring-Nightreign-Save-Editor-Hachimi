@@ -19,6 +19,7 @@ __pycache__/
 # Decrypted save files
 src/decrypted_output/
 src/decrypted_output_import/
+src/mod_params/
 
 # Dev/test scripts
 src/analyze_presets.py
