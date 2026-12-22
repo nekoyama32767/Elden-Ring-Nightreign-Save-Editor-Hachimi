@@ -1,0 +1,41 @@
+<?xml version='1.0' encoding='utf-8'?>
+<fmg>
+  <entries>
+    <text id="11005">Torn-Out Paper Scrap</text>
+    <text id="11006">Faded Iron Coins</text>
+    <text id="11015">Torn-Out Paper Scrap (Deep of Night)</text>
+    <text id="11016">Faded Iron Coins (Deep of Night)</text>
+    <text id="12008">Second Volume</text>
+    <text id="12009">Eerie Charm</text>
+    <text id="12018">Second Volume (Deep of Night)</text>
+    <text id="12019">Eerie Charm (Deep of Night)</text>
+    <text id="13000">Traitor's Letter</text>
+    <text id="13003">Fine Arrowhead</text>
+    <text id="13010">Traitor's Letter (Deep of Night)</text>
+    <text id="13013">Fine Arrowhead (Deep of Night)</text>
+    <text id="14003">Virtuous Thief's Key</text>
+    <text id="14004">Pita Bread</text>
+    <text id="14013">Virtuous Thief's Key (Deep of Night)</text>
+    <text id="14014">Pita Bread (Deep of Night)</text>
+    <text id="15001">Weathervane's Words</text>
+    <text id="15003">Double Sided Coin</text>
+    <text id="15011">Weathervane's Words (Deep of Night)</text>
+    <text id="15013">Double Sided Coin (Deep of Night)</text>
+    <text id="16003">Dried Droplet</text>
+    <text id="16010">Blade of Night Fragment (Deep of Night)</text>
+    <text id="16013">Dried Droplet (Deep of Night)</text>
+    <text id="17003">Ragged Doll</text>
+    <text id="17010">Night Shard (Deep of Night)</text>
+    <text id="17013">Ragged Doll (Deep of Night)</text>
+    <text id="18003">Seal of Grace</text>
+    <text id="18011">Golden Shell (Deep of Night)</text>
+    <text id="18013">Seal of Grace (Deep of Night)</text>
+    <text id="1100000">[TEST] Big Dog Chomp Chomp Chomp</text>
+    <text id="1100001">[TEST] Unyielding</text>
+    <text id="1100100">Kind Beast, Chomp Chomp</text>
+    <text id="1100101">Evil Beast, Chomp Chomp</text>
+    <text id="8972450">Path of the Forge Notes</text>
+    <text id="8972451">Late Bloomer Notes</text>
+    <text id="8972452">Path of the Forge &amp; Late Bloomer Notes</text>
+  </entries>
+</fmg>

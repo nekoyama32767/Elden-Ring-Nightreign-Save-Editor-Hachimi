@@ -1,0 +1,41 @@
+<?xml version='1.0' encoding='utf-8'?>
+<fmg>
+  <entries>
+    <text id="11005">破り取られた古い紙片</text>
+    <text id="11006">くすんだ鉄貨</text>
+    <text id="11015">破り取られた古い紙片（深き夜）</text>
+    <text id="11016">くすんだ鉄貨（深き夜）</text>
+    <text id="12008">二冊目の本</text>
+    <text id="12009">奇妙なお守り</text>
+    <text id="12018">二冊目の本（深き夜）</text>
+    <text id="12019">奇妙なお守り（深き夜）</text>
+    <text id="13000">裏切者の手紙</text>
+    <text id="13003">精巧な矢じり</text>
+    <text id="13010">裏切者の手紙（深き夜）</text>
+    <text id="13013">精巧な矢じり（深き夜）</text>
+    <text id="14003">義賊の鍵</text>
+    <text id="14004">ピタパン</text>
+    <text id="14013">義賊の鍵（深き夜）</text>
+    <text id="14014">ピタパン（深き夜）</text>
+    <text id="15001">風見鶏の言葉</text>
+    <text id="15003">裏表のない硬貨</text>
+    <text id="15011">風見鶏の言葉（深き夜）</text>
+    <text id="15013">裏表のない硬貨（深き夜）</text>
+    <text id="16003">干からびた水滴</text>
+    <text id="16010">夜の刃片（深き夜）</text>
+    <text id="16013">干からびた水滴（深き夜）</text>
+    <text id="17003">ぼろの玩具</text>
+    <text id="17010">夜の欠片（深き夜）</text>
+    <text id="17013">ぼろの玩具（深き夜）</text>
+    <text id="18003">祝福の印</text>
+    <text id="18011">黄金の種子殻（深き夜）</text>
+    <text id="18013">祝福の印（深き夜）</text>
+    <text id="1100000">【テスト】大犬ガブガブ</text>
+    <text id="1100001">【テスト】不屈</text>
+    <text id="1100100">善良な大犬のもぐもぐ</text>
+    <text id="1100101">邪悪な大犬ガブガブ</text>
+    <text id="8972450">鍛冶の道の手記</text>
+    <text id="8972451">大器晩成の手記</text>
+    <text id="8972452">鍛冶の道と大器晩成の手記</text>
+  </entries>
+</fmg>
